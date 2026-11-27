@@ -91,6 +91,11 @@
     outline:none;transition:.15s;
   }
   .field input:focus{border-color:#2F6BFF}
+  .field select{
+    width:100%;padding:11px 13px;border:1px solid #e7e2d6;border-radius:10px;font-size:14px;
+    outline:none;transition:.15s;background:#fff;color:#0F1E3D;
+  }
+  .field select:focus{border-color:#2F6BFF}
   .modalBtns{display:flex;gap:8px;margin-top:18px}
   .btn{flex:1;padding:12px;border-radius:100px;border:none;font-size:13.5px;font-weight:800;cursor:pointer}
   .btnPrimary{background:#0B1834;color:#fff}
@@ -189,6 +194,10 @@
     <div class="field">
       <label>연락처</label>
       <input type="tel" id="fPhone" placeholder="010-0000-0000">
+    </div>
+    <div class="field" id="fCountWrap" style="display:none">
+      <label>인원</label>
+      <select id="fCount"></select>
     </div>
     <div class="field">
       <label>이메일 (선택)</label>
@@ -385,6 +394,16 @@
 
   // ====== 정원 판단 로직 (날짜기반/반기반 공통 재사용) ======
   // "status가 정확히 confirmed일 때만 영구 유효", 그 외는 홀드시간(bookedAt+holdMinutes) 기준으로 판단.
+  // 예약 1건이 차지하는 인원 수 (그룹 예약은 count 필드, 기존 예약은 1명)
+  function entrySeats(entry){
+    const n = parseInt(entry && entry.count, 10);
+    return n > 0 ? n : 1;
+  }
+  // 활성 예약들의 총 인원 합계
+  function activeSeats(entries, holdMinutes){
+    return entries.filter(e => isActiveEntry(e, holdMinutes)).reduce((sum, e) => sum + entrySeats(e), 0);
+  }
+
   function isActiveEntry(entry, holdMinutes){
     if(!entry) return false;
     if(entry.status === 'confirmed') return true; // 결제 확정된 예약만 영구 유효
@@ -424,7 +443,7 @@
     times.forEach(t => {
       const capacity = getCapacityFor(dateStr, t);
       const entries = bookingsForDate[t] ? Object.values(bookingsForDate[t]) : [];
-      const activeCount = entries.filter(e => isActiveEntry(e, holdMinutes)).length;
+      const activeCount = activeSeats(entries, holdMinutes);
       const remaining = capacity - activeCount;
       const capacityFull = remaining <= 0;
 
@@ -456,7 +475,7 @@
       btn.className = 'timeBtn' + (full ? ' full' : '');
       btn.innerHTML = `<div class="t">${t}</div><div class="left">${label}</div>`;
       if(!full){
-        btn.onclick = () => openModal(t);
+        btn.onclick = () => openModal(t, null, null, remaining);
       }
       grid.appendChild(btn);
     });
@@ -511,7 +530,7 @@
       const cls = classes[classKey];
       const res = await fetch(`${DB_URL}/bookings/${window.__courseId}/${classKey}/${cls.time}.json`);
       const entries = res.ok ? Object.values((await res.json()) || {}) : [];
-      const activeCount = entries.filter(e => isActiveEntry(e, holdMinutes)).length;
+      const activeCount = activeSeats(entries, holdMinutes);
       const remaining = capacity - activeCount;
       const full = remaining <= 0;
 
@@ -531,8 +550,24 @@
     }
   }
 
-  function openModal(time, classKey, classLabel){
+  // 한 번에 여러 명 예약 가능한 강의(courseData.maxPerBooking > 1)면 인원 선택칸 표시
+  function setupCountField(remaining){
+    const wrap = document.getElementById('fCountWrap');
+    const sel = document.getElementById('fCount');
+    const maxPer = parseInt(courseData.maxPerBooking, 10) || 1;
+    const max = Math.min(maxPer, remaining || 1);
+    sel.innerHTML = '';
+    for(let i = 1; i <= Math.max(1, max); i++){
+      const o = document.createElement('option');
+      o.value = i; o.textContent = i + '명';
+      sel.appendChild(o);
+    }
+    wrap.style.display = maxPer > 1 ? 'block' : 'none';
+  }
+
+  function openModal(time, classKey, classLabel, remaining){
     selectedTime = time;
+    setupCountField(remaining);
     if(isRecurring){
       selectedDate = classKey; // classKey를 그대로 "날짜 자리"에 사용 (Firebase 경로 재사용)
       document.getElementById('modalTitle').textContent = '등록 정보 입력';
@@ -589,6 +624,8 @@
     const phone = document.getElementById('fPhone').value.trim();
     const email = document.getElementById('fEmail').value.trim();
     const memo = document.getElementById('fMemo').value.trim();
+    const count = (parseInt(courseData.maxPerBooking, 10) || 1) > 1
+      ? (parseInt(document.getElementById('fCount').value, 10) || 1) : 1;
     const errEl = document.getElementById('errMsg');
     const submitBtn = document.getElementById('submitBtn');
 
@@ -620,7 +657,7 @@
       // 제출 직전 재확인 (동시 예약 방지용 최소 보정)
       const checkRes = await fetch(`${DB_URL}/bookings/${window.__courseId}/${selectedDate}/${selectedTime}.json`);
       const current = (await checkRes.json()) || {};
-      const currentActiveCount = Object.values(current).filter(e => isActiveEntry(e, holdMinutes)).length;
+      const currentActiveCount = activeSeats(Object.values(current), holdMinutes);
 
       let overlapBlocked = false;
       if(!isRecurring){
@@ -639,7 +676,7 @@
         }
       }
 
-      if(currentActiveCount >= capacity || overlapBlocked){
+      if(currentActiveCount + count > capacity || overlapBlocked){
         errEl.textContent = '방금 마감되었습니다. 다른 시간을 선택해주세요.';
         errEl.style.display = 'block';
         submitBtn.disabled = false;
@@ -653,6 +690,7 @@
         name, phone,
         ...(email ? { email } : {}),
         ...(memo ? { memo } : {}),
+        ...(count > 1 ? { count } : {}),
         ...(window.__source ? { source: window.__source } : {}),
         status: 'pending',
         bookedAt: new Date().toISOString()
@@ -675,6 +713,7 @@
 
       sendNotifyEmail('pending', name, email);
 
+      window.__bookedCount = count;
       showHold(name, holdMinutes);
     } catch(e){
       errEl.textContent = '예약 처리 중 오류가 발생했습니다. 다시 시도해주세요.';
@@ -699,6 +738,11 @@
       document.getElementById('cfDate').textContent = `${selectedDate} (${dow}) ${selectedTime}`;
     }
     document.getElementById('cfLocation').textContent = `📍 ${courseData.location}`;
+    const bookedCount = window.__bookedCount || 1;
+    if(bookedCount > 1){
+      document.getElementById('cfDate').textContent += ` · ${bookedCount}명`;
+      document.getElementById('cfLocation').innerHTML += `<br><b style="color:#D01C28">결제 페이지에서 수량을 ${bookedCount}개로 선택해주세요.</b>`;
+    }
     document.getElementById('cfContact').innerHTML =
       `다른 분들도 이 시간을 기다리고 있어요.<br>${holdMinutes}분 안에 결제를 완료하지 않으면 예약이 자동 취소됩니다.`;
     document.getElementById('cfContactPhone').textContent = `문의: ${courseData.contactPhone}`;
