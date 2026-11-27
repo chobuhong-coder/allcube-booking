@@ -418,11 +418,11 @@
     const res = await fetch(`${DB_URL}/bookings/${window.__courseId}/${dateStr}.json`);
     const bookingsForDate = (await res.json()) || {};
 
-    const capacity = courseData.capacity || 1;
     const holdMinutes = courseData.holdMinutes || 5;
     const durationMin = courseData.durationMin || 60;
 
     times.forEach(t => {
+      const capacity = getCapacityFor(dateStr, t);
       const entries = bookingsForDate[t] ? Object.values(bookingsForDate[t]) : [];
       const activeCount = entries.filter(e => isActiveEntry(e, holdMinutes)).length;
       const remaining = capacity - activeCount;
@@ -476,6 +476,23 @@
   // admin.html / 결제확인 Worker와 100% 호환됨 (classKey를 "날짜" 자리에 그대로 끼워넣는 것뿐).
   // 특정 날짜가 아니라 classKey 자체가 고정된 주소이기 때문에, 몇 주가 지나도 같은 경로를 계속
   // 누적 집계하게 되어 "그 반이 찰 때까지 계속 마감 유지"가 자동으로 성립함.
+  // 요일·시간별 정원 계산
+  // courseData.capacityByDay: [일,월,화,수,목,금,토] 각 칸은 숫자(그 요일 전체 정원) 또는
+  //   { "default": 2, "10:30": 1, ... } 처럼 시간별 예외를 둔 객체.
+  // 없거나 요일 계산이 안 되는 경우(정규반 등)는 기존 capacity 사용.
+  function getCapacityFor(dateStr, time){
+    const base = courseData.capacity || 1;
+    const byDay = courseData.capacityByDay;
+    if(!byDay) return base;
+    const dow = new Date(dateStr + 'T00:00:00').getDay();
+    const v = byDay[dow];
+    if(v == null) return base;
+    if(typeof v === 'number') return v;
+    if(v[time] != null) return v[time];
+    if(v['default'] != null) return v['default'];
+    return base;
+  }
+
   async function renderClassGrid(){
     const grid = document.getElementById('classGrid');
     grid.innerHTML = '';
@@ -586,7 +603,7 @@
 
     try {
       const holdMinutes = courseData.holdMinutes || 5;
-      const capacity = courseData.capacity || 1;
+      const capacity = getCapacityFor(selectedDate, selectedTime);
       const durationMin = courseData.durationMin || 60;
 
       // 모달에서 정보 입력하는 사이 마감 시각(수업 시작 30분 전)을 넘겼는지 재확인
